@@ -11,6 +11,30 @@
 文档与测试都在主仓库 **[wangeek/AgentLove2d](https://github.com/wangeek/AgentLove2d)**——
 要用 FR 做验证，请从那边入手；本仓库供你自行构建魔改后的 `love.exe`。
 
+## English
+
+**love-fr** is a **modified LÖVE 11.5** (fork, `fr-capture` branch) that adds in-engine
+**FR frame-stream capture and replay**. FR (*Frame Record*) is an intermediate representation
+between a game kernel and its renderer: a deterministic, checksummed text stream (`.fr` /
+`.frb`) recording every frame's timestep, input events and draw calls — so "what the game did"
+can be verified with text tools (diff / grep / assertions) instead of screenshots.
+
+Record any LÖVE game without touching its code:
+
+```bash
+FR_CAPTURE=1 FR_OUT=run.fr FR_FRAMES=30 FR_DT=0.016 love.exe <your game dir>
+```
+
+With `FR_DT` set, two recordings of a deterministic game produce **byte-identical** streams.
+The format spec, the Python tool family (criteria / diff / lint / offline replay) and all
+documentation live in the main repository
+**[wangeek/AgentLove2d](https://github.com/wangeek/AgentLove2d)** — start there if you want to
+use FR for verification; this repo exists so you can build the modified `love.exe` yourself
+(Windows + MSVC via megasource, see the Chinese build section below). The sibling repo
+[wangeek/phaser-fr](https://github.com/wangeek/phaser-fr) is the FR port to Phaser 4 (web 2D).
+
+Upstream license (zlib) is preserved — see [`license.txt`](license.txt).
+
 ---
 
 ## 它做什么
