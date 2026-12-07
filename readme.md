@@ -1,4 +1,105 @@
-# love-fr —— LÖVE 11.5 的 FR 帧流捕获分支
+# love-fr
+
+**English** · [中文](#中文)
+
+> **This is a modified LÖVE 11.5 (fork) — not the official build.** Based on the `11.5` tag, the `fr-capture` branch adds in-engine **FR frame-stream capture and replay**. Upstream license (zlib) is preserved — see [`license.txt`](license.txt). The branch carries LÖVE's full history up to `11.5` with FR commits on top; the `11.5` tag is the upstream release tag itself, usable directly for diffs.
+
+FR (*Frame Record*) is an intermediate representation between a game kernel and its renderer: a deterministic, checksummed text stream (`.fr` / `.frb`) recording every frame's timestep, input events and draw calls — so "what the game did" can be verified with text tools (diff / grep / assertions) instead of screenshots.
+
+This repo holds **engine-side changes only**. The format spec, Python tool family (criteria / diff / lint / offline replay), docs and tests live in the main repository **[wangeek/AgentLove2d](https://github.com/wangeek/AgentLove2d)** — start there to *use* FR for verification; this repo exists so you can build the modified `love.exe`. The sibling repo [wangeek/phaser-fr](https://github.com/wangeek/phaser-fr) is the FR port to Phaser 4 (web 2D).
+
+## What it does
+
+Record any LÖVE game without touching its code:
+
+```bash
+FR_CAPTURE=1 FR_OUT=run.fr FR_FRAMES=30 FR_DT=0.016 \
+  love.exe <your game dir>
+```
+
+The recorded stream looks like this (one frame, abridged):
+
+```
+frame 3
+dt 0.016000
+clear 0 0 0 255
+draw 1 0 14.000080 20.000000 0.000000 1.000000 1.000000 0.000000 0.000000 255 255 255 255
+print 2 "L0" 12.000000 340.000000 0.000000 1.000000 1.000000 255 255 0 255
+…
+s_crc 4077747399
+d_crc 408721732
+```
+
+With `FR_DT` set, two recordings of a deterministic game produce **byte-identical** streams — game behavior becomes text you can diff, grep and assert on.
+
+## What changed vs upstream
+
+The baseline is the official `11.5` commit (`6eb8d54`); all 936 files verified blob-identical to upstream (2026-11-23). Relative to `11.5` (excluding this README, as of 2026-11-23): **20 files, +7813 / −2**, almost entirely new modules. Current numbers: `git diff --stat 11.5..fr-capture`.
+
+| Location | Content |
+|---|---|
+| `src/modules/graphics/fr/` (new) | capture, codec, session writer, state diff, asset materialization |
+| `src/modules/graphics/wrap_Graphics.cpp` | +462: hooks for draw calls and asset construction |
+| `src/modules/timer/wrap_Timer.cpp` | `love.timer.step` hook: records dt; `FR_DT` overrides the return value |
+| `src/modules/event/` (2 files, +4 each) | event capture (`Event::pump` / `love.event.push`) |
+| `src/love.cpp` | +17: flush materialization caches and seal the session before exit |
+| `CMakeLists.txt` | +41: build the `fr_*` sources |
+| `demo/` (new) | capture verification rig; also the offline-replay entry |
+
+Only 2 lines of pre-existing upstream code were touched: one `lua_pushnumber` call in `wrap_Timer.cpp` unfolded into several lines that also record dt. Without `FR_DT`, the game sees unchanged behavior.
+
+## Environment variables (essentials)
+
+19 variables in three groups; capture is off without `FR_CAPTURE`, no stream is written without `FR_OUT`. Full tables (offline replay, debug switches) in the Chinese section below.
+
+| Var | Effect |
+|---|---|
+| `FR_CAPTURE=1` | enable capture: draw calls are recorded instead of executed, then replayed to screen before present |
+| `FR_OUT=<path>` | stream output path |
+| `FR_FRAMES=<n>` | seal the stream after n frames (process keeps running) |
+| `FR_DT=<f>` | **fixed timestep** — overrides `love.timer.step()`'s return value, making two recordings byte-comparable |
+| `FR_SEED=<n>` | seed, written to the session header **only** — the game must read it to seed itself and avoid wall-clock reads |
+| `FR_SHA=<64hex>` | command-table fingerprint written into the header (defaults to zeros with a stderr warning) |
+| `FR_MAX_MB=<f>` | size cap; seals at a frame boundary, so the file may slightly exceed |
+| `FR_OVERWRITE=1` | allow overwriting an existing `FR_OUT` (writer guardrails, below) |
+
+Offline replay: `love.exe <this repo>/demo --offline-replay <stream>`; `FR_PLAY=1` plays it to the screen.
+
+**Writer guardrails** — after one incident where two processes wrote the same `FR_OUT` and produced a 20.4 GB corrupted stream: (1) existing target is refused by default, override needs `FR_OVERWRITE=1`; (2) exclusive open on Windows (`_SH_DENYRW`); (3) `FR_MAX_MB` size cap. The guardrails cover the C-side writer only — the Lua-side `demo/main.lua --out` tee path has none.
+
+## Build
+
+With MSVC, LÖVE cannot build standalone — put this repo into [megasource](https://github.com/love2d/megasource) (checkout tag `11.5`) as `megasource\libs\love` on the `fr-capture` branch, then:
+
+```powershell
+cmake -S megasource -B megasource\build -G "Visual Studio 17 2022" "-DCMAKE_POLICY_VERSION_MINIMUM=3.5"
+$env:CMAKE_POLICY_VERSION_MINIMUM = '3.5'    # openal's internal cmake needs it too
+cmake --build megasource\build --config Release -- -m
+```
+
+Verified toolchain: VS 2022 BuildTools (cl 19.44), Windows SDK 10.0.26100, CMake 4.2.1. Artifacts land in `megasource\build\love\Release\`.
+
+## Verified / not verified
+
+**Verified** (Windows x64 + MSVC 2022):
+
+- Behavior: the main repository's test suite (203 items, 2026-11-28) covering recording determinism (byte-identical double runs), offline replay, event re-simulation, writer guardrails
+- Real games: zero-mod recording of newgame (30-frame smoke) and a full criteria suite (~40 items) against a LÖVE remake
+- Build: the commands above ran **from scratch, full build** on the 11.5 baseline once (2026-10-27, ~9 min); later FR changes verified via incremental builds
+
+**Not verified**: the "fr branch + clean from-scratch build" combination on its own; any platform other than Windows x64 (the exclusive-lock guardrail uses the Windows API); macOS / iOS / Android / Linux builds; compatibility beyond the two games above (under capture, some APIs run "semantic substitutes" rather than real execution — shader and some canvas operations are known boundaries; see the main repo's docs/love2d-gap.md).
+
+Performance: per-frame replay cost under capture grows with session length, mitigated by delta replay for long sessions — not designed for "record for hours". Always set `FR_FRAMES` or `FR_MAX_MB`.
+
+## License
+
+Upstream LÖVE is zlib-licensed; this repository's modifications are likewise published under zlib. Full license texts for upstream and third-party components: [`license.txt`](license.txt). The original upstream README is preserved at the bottom of this file.
+
+---
+
+# 中文
+
+[English](#love-fr) · **中文**
 
 > **这是 [LÖVE](https://github.com/love2d/love) 的修改版（fork），不是官方版本。**
 > 基于 LÖVE 11.5（tag `11.5`），在 `fr-capture` 分支上加了引擎内的 **FR 帧流捕获与回放**。
@@ -7,35 +108,14 @@
 > `fr-capture` 分支带 LÖVE 截至 `11.5` 的完整历史，FR 提交都落在官方 `11.5` 之后；
 > tag `11.5` 就是上游那个发布标签本身，可以直接拿来做 diff。
 
+FR（Frame Record，帧流）是游戏内核与渲染端之间的中间表示：一条确定性的、带校验和的文本流
+（`.fr` / `.frb`），逐帧记录步长、输入事件与绘制调用——"游戏做了什么"因此可以用文本工具
+（diff / grep / 断言）验证，而不是看截图。
+
 本仓库只放**引擎侧**改动。流的格式规格、Python 工具族（录制封装 / 判据 / diff / lint）、
 文档与测试都在主仓库 **[wangeek/AgentLove2d](https://github.com/wangeek/AgentLove2d)**——
-要用 FR 做验证，请从那边入手；本仓库供你自行构建魔改后的 `love.exe`。
-
-## English
-
-**love-fr** is a **modified LÖVE 11.5** (fork, `fr-capture` branch) that adds in-engine
-**FR frame-stream capture and replay**. FR (*Frame Record*) is an intermediate representation
-between a game kernel and its renderer: a deterministic, checksummed text stream (`.fr` /
-`.frb`) recording every frame's timestep, input events and draw calls — so "what the game did"
-can be verified with text tools (diff / grep / assertions) instead of screenshots.
-
-Record any LÖVE game without touching its code:
-
-```bash
-FR_CAPTURE=1 FR_OUT=run.fr FR_FRAMES=30 FR_DT=0.016 love.exe <your game dir>
-```
-
-With `FR_DT` set, two recordings of a deterministic game produce **byte-identical** streams.
-The format spec, the Python tool family (criteria / diff / lint / offline replay) and all
-documentation live in the main repository
-**[wangeek/AgentLove2d](https://github.com/wangeek/AgentLove2d)** — start there if you want to
-use FR for verification; this repo exists so you can build the modified `love.exe` yourself
-(Windows + MSVC via megasource, see the Chinese build section below). The sibling repo
-[wangeek/phaser-fr](https://github.com/wangeek/phaser-fr) is the FR port to Phaser 4 (web 2D).
-
-Upstream license (zlib) is preserved — see [`license.txt`](license.txt).
-
----
+要用 FR 做验证，请从那边入手；本仓库供你自行构建魔改后的 `love.exe`。兄弟仓
+[wangeek/phaser-fr](https://github.com/wangeek/phaser-fr) 是 FR 在 Phaser 4（web 2D）上的 port。
 
 ## 它做什么
 
@@ -61,7 +141,7 @@ d_crc 408721732
 ```
 
 设了 `FR_DT`，两次录制的步长就完全一致；游戏只要自身是确定性的（不读墙钟、随机数有
-固定种子），两条流便**逐字节相同**。于是“游戏行为”变成可以用文本工具 diff、grep、
+固定种子），两条流便**逐字节相同**。于是"游戏行为"变成可以用文本工具 diff、grep、
 锚行断言的东西——这是给 AI agent 做验证用的：不靠看截图，靠读符号行。
 
 ## 相对上游改了什么
@@ -101,7 +181,7 @@ d_crc 408721732
 | `FR_SEED=<n>` | 种子，**只是写进会话头**。引擎不会用它给随机数播种——需要确定性时，游戏得自己读它来播种，并且不读墙钟 |
 | `FR_SHA=<64hex>` | 命令表指纹，写进会话头。缺省记全 0 并在 stderr 告警 |
 | `FR_MAX_MB=<f>` | 体积上限，达到即封口。判定在帧边界，末帧会完整写完，所以实际大小可能略超 |
-| `FR_OVERWRITE=1` | 允许覆盖已存在的 `FR_OUT`。默认拒绝，见下面的“写者护栏” |
+| `FR_OVERWRITE=1` | 允许覆盖已存在的 `FR_OUT`。默认拒绝，见下面的"写者护栏" |
 | `FR_W` / `FR_H` | 会话头里记的宽高。没有窗口时取不到尺寸，缺省回退 640×480 |
 | `FR_LOGLEVEL=full` | 每帧额外写 `st` 行（Lua 堆的状态 diff） |
 
@@ -170,7 +250,7 @@ Windows 上用 MSVC 时，LÖVE **不能独立构建**：它的 CMakeLists 在�
 
 **已验证**（都是 Windows x64 + MSVC 2022）：
 
-- 行为：主仓库 193 项测试（2026-11-28），覆盖录制确定性（双跑逐字节）、离线回放、事件重演、写者护栏等
+- 行为：主仓库 203 项测试（2026-11-28），覆盖录制确定性（双跑逐字节）、离线回放、事件重演、写者护栏等
 - 真实游戏：`newgame`《剑侠无敌》零改动录制（30 帧冒烟）；另一个 LÖVE 重制工程的整套冒烟
   判据（约 40 项）在用它当主验证手段
 - 构建：上面那组命令于 2026-10-27 在 11.5 基线源码上**从零全量**跑通过一次（约 9 分钟）。
@@ -182,11 +262,11 @@ Windows 上用 MSVC 时，LÖVE **不能独立构建**：它的 CMakeLists 在�
   这些文件已确认与提交内容一致，但完整的干净克隆构建尚未实测
 - Windows 之外的任何平台（写者护栏的独占锁依赖 Windows API）
 - macOS / iOS / Android / Linux 构建
-- 除上述两个游戏之外的兼容性。捕获态下部分 API 走的是“语义替代”而非真执行，
+- 除上述两个游戏之外的兼容性。捕获态下部分 API 走的是"语义替代"而非真执行，
   shader、部分 canvas 操作等属于已知边界——细节见主仓库 `docs/love2d-gap.md`
 
 **性能特征**：捕获态下每帧的回放成本随会话行数增长，长会话有增量重放缓解，
-但不是为“录几小时”设计的。请始终设置 `FR_FRAMES` 或 `FR_MAX_MB`。
+但不是为"录几小时"设计的。请始终设置 `FR_FRAMES` 或 `FR_MAX_MB`。
 
 ## 目录
 
